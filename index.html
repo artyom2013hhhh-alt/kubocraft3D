@@ -754,7 +754,17 @@ menu();
   }
   $('chat_send').onclick=sendChat;
   $('chat_in').addEventListener('keydown',e=>{if(e.key=='Enter')sendChat()});
-
+  
+  function loadPeer(cb){
+    if(window.Peer){cb();return}
+    mpSt('Загрузка сетевого модуля...');
+    const s=document.createElement('script');
+    s.src='https://cloudflare.com'+'/ajax/libs/peerjs/1.5.5/peerjs.min.js';
+    s.onload=cb;
+    s.onerror=()=>mpSt('Не удалось загрузить модуль сети');
+    document.head.appendChild(s);
+  }
+  
   function loadPeer(cb){
     if(window.Peer){cb();return}
     mpSt('Загрузка сетевого модуля...');
