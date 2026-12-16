@@ -693,7 +693,7 @@ $('c_ki').checked=!!cfg.keepInv;$('c_ki').onchange=()=>{cfg.keepInv=$('c_ki').ch
 
 let last=0;(function loop(t){const dt=Math.min((t-last)/1000,.05);last=t;if(run){upd(dt);ftk+=dt;if(ftk>.25){ftk=0;ftick()}pwt+=dt;if(pwt>.12){pwt=0;powerTick()}furTick(dt);proc(2);frame()}requestAnimationFrame(loop)})(0);
 menu();
-// ---- МУЛЬТИПЛЕЕР + ЧАТ (ИСПРАВЛЕННЫЙ ЕДИНЫЙ БЛОК) ----
+// ---- МУЛЬТИПЛЕЕР v2: ЧАТ + СУНДУКИ + ДРОП + ОБЩИЕ МОБЫ ----
 (function(){
   const topBar=$('top');
   const bChat=document.createElement('button');bChat.id='bchat';bChat.textContent='💬';
@@ -712,7 +712,7 @@ menu();
   mpp.innerHTML='<b>🌐 Мультиплеер</b><input id="mp_nick" maxlength="16" placeholder="Ваш ник" style="padding:7px 9px;border-radius:8px;border:1px solid #fff5;background:#111;color:#fff;text-align:center;user-select:text;-webkit-user-select:text"><div id="mp_st" style="font-size:12px;opacity:.85">Запустите мир и создайте комнату или введите код друга</div><button id="mp_host" style="padding:8px;border-radius:8px;border:0;background:#2a6;color:#fff;font-size:14px">Создать комнату</button><div style="display:flex;gap:6px"><input id="mp_in" type="tel" maxlength="6" placeholder="Код друга" style="flex:1;padding:8px;border-radius:8px;border:1px solid #fff5;background:#111;color:#fff;user-select:text;-webkit-user-select:text"><button id="mp_join" style="padding:8px 12px;border-radius:8px;border:0;background:#27a;color:#fff">Войти</button></div><button id="mp_x" style="padding:6px;border-radius:8px;border:0;background:#555;color:#fff">Закрыть</button>';
   document.body.appendChild(mpp);
 
-  let peer=null,conns=[],peers={},mpMode=0,mpSync=0,chatT=null,chatOpen=0;
+  let peer=null,conns=[],peers={},mpMode=0,mpSync=0,chatT=null,chatOpen=0,lastChestStr='',mpTick=0;
   let nick=localStorage.getItem('cc3d_nick')||('Игрок'+(10+Math.random()*89|0));
   $('mp_nick').value=nick;
   $('mp_nick').oninput=()=>{nick=$('mp_nick').value.trim()||'Игрок';try{localStorage.setItem('cc3d_nick',nick)}catch(e){}};
@@ -754,12 +754,12 @@ menu();
   }
   $('chat_send').onclick=sendChat;
   $('chat_in').addEventListener('keydown',e=>{if(e.key=='Enter')sendChat()});
-  
+
   function loadPeer(cb){
     if(window.Peer){cb();return}
     mpSt('Загрузка сетевого модуля...');
     const s=document.createElement('script');
-    s.src='https://cdnjs.cloudflare.com'+'/ajax/libs/peerjs/1.5.5/peerjs.min.js';
+    s.src='https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js';
     s.onload=cb;
     s.onerror=()=>mpSt('Не удалось загрузить модуль сети');
     document.head.appendChild(s);
@@ -784,17 +784,119 @@ menu();
     for(const c of conns)if(c.open)try{c.send(obj)}catch(e){}
   }
 
+  // 1. Синхронизация блоков
   const _origSetB=setB;
   setB=function(x,y,z,v,o=0){
     _origSetB(x,y,z,v,o);
     if(!mpSync&&conns.length)mpSend({t:'b',x,y,z,v,o,n:nether});
   };
 
+  // 2. Синхронизация выброшенных предметов (дропа)
+  const _origDrop=drop;
+  drop=function(x,y,z,id,n=1,d=0,vx=0,vy=3,vz=0,nid=0){
+    const uid=nid||(Math.random()*1e9|0);
+    _origDrop(x,y,z,id,n,d,vx,vy,vz);
+    const last=drops[drops.length-1];
+    if(last){
+      last.uid=uid;
+      if(!mpSync&&conns.length)mpSend({t:'dr',uid,x,y,z,id,n,d,vx,vy,vz,dim:nether});
+    }
+  };
+
+  const _origPick=pick;
+  pick=function(dt){
+    const before=drops.map(d=>d.uid);
+    _origPick(dt);
+    if(!mpSync&&conns.length){
+      const after=new Set(drops.map(d=>d.uid));
+      for(const u of before)if(u&&!after.has(u))mpSend({t:'pk',uid:u});
+    }
+  };
+
+  // 3. Синхронизация сундуков
+  function sendChest(k){
+    if(!k||!CH[k])return;
+    const raw=JSON.stringify(CH[k]);
+    if(raw===lastChestStr)return;
+    lastChestStr=raw;
+    mpSend({t:'ch',k,d:CH[k],n:nether});
+  }
+
+  const _origOpenC=openC;
+  openC=function(k){
+    _origOpenC(k);
+    lastChestStr=JSON.stringify(CH[k]||[]);
+  };
+
+  const _origClose=close;
+  close=function(){
+    if(curC)sendChest(curC);
+    _origClose();
+  };
+
+  // 4. Синхронизация мобов (урон по мобам от клиента пересылается хосту)
+  const _origHitMob=hitMob;
+  hitMob=function(){
+    const d=new THREE.Vector3();cam.getWorldDirection(d);
+    for(const id in peers){
+      const pm=peers[id];if(pm.dim!=nether)continue;
+      const vx=pm.g.position.x-cam.position.x,vy=pm.g.position.y+1-cam.position.y,vz=pm.g.position.z-cam.position.z,t=vx*d.x+vy*d.y+vz*d.z;
+      if(t>0&&t<4&&Math.hypot(vx-d.x*t,vy-d.y*t,vz-d.z*t)<.7){
+        mpSend({t:'hit',dmg:wdmg()});wearW();snd('hurt');return 1;
+      }
+    }
+    if(mpMode==2){
+      for(const m of mobs){
+        const vx=m.x-cam.position.x,vy=m.y+m.h*.5-cam.position.y,vz=m.z-cam.position.z,t=vx*d.x+vy*d.y+vz*d.z;
+        if(t>0&&t<4&&Math.hypot(vx-d.x*t,vy-d.y*t,vz-d.z*t)<m.w+.45){
+          mpSend({t:'hm',k:0,uid:m.uid,dmg:wdmg(),dx:d.x,dz:d.z});wearW();snd('hurt');return 1;
+        }
+      }
+      for(const m of mons){
+        const vx=m.x-cam.position.x,vy=m.y+m.h*.5-cam.position.y,vz=m.z-cam.position.z,t=vx*d.x+vy*d.y+vz*d.z;
+        if(t>0&&t<4.2&&Math.hypot(vx-d.x*t,vy-d.y*t,vz-d.z*t)<m.w+.45){
+          mpSend({t:'hm',k:1,uid:m.uid,dmg:wdmg(),dx:d.x,dz:d.z});wearW();snd('hurt');return 1;
+        }
+      }
+      return 0;
+    }
+    return _origHitMob();
+  };
+
+  function syncRemoteMobs(list,arr,isMon){
+    const seen=new Set();
+    for(const u of list){
+      seen.add(u.u);
+      let m=arr.find(x=>x.uid===u.u);
+      if(!m){
+        if(isMon){
+          const s=MS[u.tp];if(!s)continue;
+          const g=new THREE.Group(),mt=mmat(u.tp,s),bm=new THREE.Mesh(new THREE.BoxGeometry(s.w,s.h,s.d),mt);
+          bm.position.y=s.h/2;g.add(bm);g.position.set(u.x,u.y,u.z);scene.add(g);
+          m={g,x:u.x,y:u.y,z:u.z,w:s.w,h:s.h,tp:u.tp,hp:u.hp,uid:u.u,tx:u.x,ty:u.y,tz:u.z,ry:u.ry};
+        }else{
+          const s=SP[u.tp];if(!s)continue;
+          const g=new THREE.Group(),mt=new THREE.MeshLambertMaterial({color:s.c});
+          const bm=new THREE.Mesh(new THREE.BoxGeometry(s.w,s.h*.6,s.d),mt);bm.position.y=s.h*.55;g.add(bm);
+          g.position.set(u.x,u.y,u.z);scene.add(g);
+          m={g,x:u.x,y:u.y,z:u.z,w:s.w,h:s.h,tp:u.tp,hp:u.hp,uid:u.u,tx:u.x,ty:u.y,tz:u.z,ry:u.ry};
+        }
+        arr.push(m);
+      }
+      m.tx=u.x;m.ty=u.y;m.tz=u.z;m.ry=u.ry;m.hp=u.hp;
+    }
+    for(let i=arr.length-1;i>=0;i--){
+      if(!seen.has(arr[i].uid)){scene.remove(arr[i].g);arr.splice(i,1)}
+    }
+  }
+
   function mpHandle(c,d){
     if(!d||!d.t)return;
     if(d.t=='w'){
       mpMode=2;seed=d.s;OR.fill(0);ORO.fill(0);FL.fill(0);FLO.fill(0);GENCH.length=0;
-      gen();edits={};eo={};nether=0;hasN=0;ON.clear();fa.clear();CH={};FUR={};
+      gen();edits={};eo={};nether=0;hasN=0;ON.clear();fa.clear();CH=d.ch||{};FUR={};
+      for(const m of mobs)scene.remove(m.g);mobs.length=0;
+      for(const m of mons)scene.remove(m.g);mons.length=0;
       for(let k=0;k<d.e.length;k+=2){T[d.e[k]]=d.e[k+1]&255;OR[d.e[k]]=d.e[k+1]>>8;edits[d.e[k]]=d.e[k+1]}
       rebuildPW();for(const k in cm){cm[k].forEach(m=>{scene.remove(m);m.geometry.dispose()});delete cm[k]}
       dq.clear();for(let k=0;k<CN*CN;k++)dq.add(k);proc(9);
@@ -805,6 +907,38 @@ menu();
       if(d.n==nether){mpSync=1;_origSetB(d.x,d.y,d.z,d.v,d.o);mpSync=0}
       else{const target=nether?edits:eo;target[ix(d.x,d.y,d.z)]=d.v|(d.o<<8)}
       if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }else if(d.t=='ch'){
+      if(d.n==nether){
+        CH[d.k]=d.d;
+        if(curC===d.k&&!$('inv').hidden){lastChestStr=JSON.stringify(d.d);openC(d.k)}
+      }
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }else if(d.t=='dr'){
+      if(d.dim==nether&&!drops.some(x=>x.uid===d.uid)){
+        mpSync=1;drop(d.x,d.y,d.z,d.id,d.n,d.d,d.vx,d.vy,d.vz,d.uid);mpSync=0;
+      }
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }else if(d.t=='pk'){
+      const i=drops.findIndex(x=>x.uid===d.uid);
+      if(i>=0){scene.remove(drops[i].m);drops.splice(i,1)}
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }else if(d.t=='mb'&&mpMode==2){
+      if(d.n==nether){syncRemoteMobs(d.a,mobs,0);syncRemoteMobs(d.m,mons,1)}
+    }else if(d.t=='hm'&&mpMode==1){
+      const arr=d.k?mons:mobs,m=arr.find(x=>x.uid===d.uid);
+      if(m){
+        m.hp-=d.dmg;m.vx=(m.vx||0)+d.dx*6;m.vy=3.5;m.vz=(m.vz||0)+d.dz*6;
+        if(m.hp<=0){
+          if(d.k){
+            const s=MS[m.tp];
+            if(s&&s.drop){const [id,mn,mx]=s.drop,cnt=mn+(Math.random()*(mx-mn+1)|0);if(cnt>0)drop(m.x,m.y+.5,m.z,id,cnt)}
+          }else{
+            const s=SP[m.tp];
+            if(s&&s.drop)drop(m.x,m.y+.5,m.z,s.drop,1+(Math.random()*2|0));
+          }
+          scene.remove(m.g);arr.splice(arr.indexOf(m),1);
+        }
+      }
     }else if(d.t=='p'){
       const pid=d.id||c.peer;
       let pm=peers[pid];if(!pm)pm=peers[pid]=mkPeerModel();
@@ -854,7 +988,7 @@ menu();
       bindConn(c);
       c.on('open',()=>{
         const f=o=>Object.entries(o).flat().map(Number);
-        c.send({t:'w',s:seed,e:f(nether?eo:edits),x:p.x,y:p.y,z:p.z});
+        c.send({t:'w',s:seed,e:f(nether?eo:edits),ch:CH,x:p.x,y:p.y,z:p.z});
       });
     });
     peer.on('error',e=>mpSt('Ошибка сети: '+e.type));
@@ -874,22 +1008,29 @@ menu();
     peer.on('error',()=>mpSt('Комната не найдена или ошибка сети'));
   });
 
-  const _origHitMob=hitMob;
-  hitMob=function(){
-    const d=new THREE.Vector3();cam.getWorldDirection(d);
-    for(const id in peers){
-      const pm=peers[id];if(pm.dim!=nether)continue;
-      const vx=pm.g.position.x-cam.position.x,vy=pm.g.position.y+1-cam.position.y,vz=pm.g.position.z-cam.position.z,t=vx*d.x+vy*d.y+vz*d.z;
-      if(t>0&&t<4&&Math.hypot(vx-d.x*t,vy-d.y*t,vz-d.z*t)<.7){
-        mpSend({t:'hit',dmg:wdmg()});wearW();snd('hurt');return 1;
-      }
-    }
-    return _origHitMob();
-  };
-
   setInterval(()=>{
     if(!run||!conns.length)return;
-        mpSend({t:'p',x:p.x,y:p.y,z:p.z,ry:yaw,n:nether,nk:nick,a:arm.map(s=>s?s.id:0)});
+    mpTick++;
+    if(curC&&!$('inv').hidden)sendChest(curC);
+    mpSend({t:'p',x:p.x,y:p.y,z:p.z,ry:yaw,n:nether,nk:nick,a:arm.map(s=>s?s.id:0)});
+    if(mpMode==1&&mpTick%2==0){
+      for(const m of mobs)if(!m.uid)m.uid=Math.random()*1e9|0;
+      for(const m of mons)if(!m.uid)m.uid=Math.random()*1e9|0;
+      mpSend({
+        t:'mb',n:nether,
+        a:mobs.map(m=>({u:m.uid,tp:m.tp,x:+m.x.toFixed(2),y:+m.y.toFixed(2),z:+m.z.toFixed(2),ry:+m.g.rotation.y.toFixed(2),hp:m.hp})),
+        m:mons.map(m=>({u:m.uid,tp:m.tp,x:+m.x.toFixed(2),y:+m.y.toFixed(2),z:+m.z.toFixed(2),ry:+m.g.rotation.y.toFixed(2),hp:m.hp}))
+      });
+    }else if(mpMode==2){
+      for(const m of mobs){
+        m.x+=(m.tx-m.x)*.35;m.y+=(m.ty-m.y)*.35;m.z+=(m.tz-m.z)*.35;
+        m.g.position.set(m.x,m.y,m.z);m.g.rotation.y=m.ry;
+      }
+      for(const m of mons){
+        m.x+=(m.tx-m.x)*.35;m.y+=(m.ty-m.y)*.35;m.z+=(m.tz-m.z)*.35;
+        m.g.position.set(m.x,m.y,m.z);m.g.rotation.y=m.ry;
+      }
+    }
     for(const id in peers){
       const pm=peers[id];
       pm.g.visible=(pm.dim==nether);
@@ -900,5 +1041,5 @@ menu();
       else{pm.aL.rotation.x=pm.aR.rotation.x=pm.lL.rotation.x=pm.lR.rotation.x=0}
     }
   },50);
-})();
+})();          
 </script></body></html>
