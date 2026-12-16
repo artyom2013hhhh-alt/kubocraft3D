@@ -693,7 +693,7 @@ $('c_ki').checked=!!cfg.keepInv;$('c_ki').onchange=()=>{cfg.keepInv=$('c_ki').ch
 
 let last=0;(function loop(t){const dt=Math.min((t-last)/1000,.05);last=t;if(run){upd(dt);ftk+=dt;if(ftk>.25){ftk=0;ftick()}pwt+=dt;if(pwt>.12){pwt=0;powerTick()}furTick(dt);proc(2);frame()}requestAnimationFrame(loop)})(0);
 menu();
-  // ---- МУЛЬТИПЛЕЕР + ЧАТ КАК В MINECRAFT ----
+// ---- МУЛЬТИПЛЕЕР + ЧАТ (ИСПРАВЛЕННЫЙ ЕДИНЫЙ БЛОК) ----
 (function(){
   const topBar=$('top');
   const bChat=document.createElement('button');bChat.id='bchat';bChat.textContent='💬';
@@ -889,6 +889,4 @@ menu();
 
   setInterval(()=>{
     if(!run||!conns.length)return;
-    mpSend({t:'p',x:p.x,y:p.y,z:p.z,ry:yaw,n:nether,nk:nick,a:arm.map(s=>s?s.id:0)});
-    
 </script></body></html>
