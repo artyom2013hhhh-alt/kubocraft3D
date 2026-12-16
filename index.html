@@ -889,4 +889,16 @@ menu();
 
   setInterval(()=>{
     if(!run||!conns.length)return;
+        mpSend({t:'p',x:p.x,y:p.y,z:p.z,ry:yaw,n:nether,nk:nick,a:arm.map(s=>s?s.id:0)});
+    for(const id in peers){
+      const pm=peers[id];
+      pm.g.visible=(pm.dim==nether);
+      const mv=Math.hypot(pm.tx-pm.g.position.x,pm.tz-pm.g.position.z)>.02;
+      pm.g.position.lerp(new THREE.Vector3(pm.tx,pm.ty,pm.tz),.35);
+      pm.g.rotation.y=pm.ry;
+      if(mv){pm.wp+=.4;const w=Math.sin(pm.wp)*.7;pm.aL.rotation.x=w;pm.aR.rotation.x=-w;pm.lL.rotation.x=-w;pm.lR.rotation.x=w}
+      else{pm.aL.rotation.x=pm.aR.rotation.x=pm.lL.rotation.x=pm.lR.rotation.x=0}
+    }
+  },50);
+})();
 </script></body></html>
