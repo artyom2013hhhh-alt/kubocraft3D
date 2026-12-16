@@ -764,16 +764,6 @@ menu();
     s.onerror=()=>mpSt('Не удалось загрузить модуль сети');
     document.head.appendChild(s);
   }
-  
-  function loadPeer(cb){
-    if(window.Peer){cb();return}
-    mpSt('Загрузка сетевого модуля...');
-    const s=document.createElement('script');
-    s.src='https://unpkg.com';
-    s.onload=cb;
-    s.onerror=()=>mpSt('Ошибка: проверьте интернет для загрузки сети');
-    document.head.appendChild(s);
-  }
 
   function mkPeerModel(){
     const g=new THREE.Group();
