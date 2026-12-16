@@ -693,4 +693,202 @@ $('c_ki').checked=!!cfg.keepInv;$('c_ki').onchange=()=>{cfg.keepInv=$('c_ki').ch
 
 let last=0;(function loop(t){const dt=Math.min((t-last)/1000,.05);last=t;if(run){upd(dt);ftk+=dt;if(ftk>.25){ftk=0;ftick()}pwt+=dt;if(pwt>.12){pwt=0;powerTick()}furTick(dt);proc(2);frame()}requestAnimationFrame(loop)})(0);
 menu();
+  // ---- МУЛЬТИПЛЕЕР + ЧАТ КАК В MINECRAFT ----
+(function(){
+  const topBar=$('top');
+  const bChat=document.createElement('button');bChat.id='bchat';bChat.textContent='💬';
+  const bMp=document.createElement('button');bMp.id='bmp';bMp.textContent='🌐';
+  topBar.prepend(bChat);
+  topBar.prepend(bMp);
+
+  const chatBox=document.createElement('div');
+  chatBox.style.cssText='position:fixed;left:calc(8px + env(safe-area-inset-left));top:68px;width:min(70vw,340px);z-index:24;pointer-events:none;display:flex;flex-direction:column;gap:4px';
+  chatBox.innerHTML='<div id="chat_log" style="display:flex;flex-direction:column;gap:2px;max-height:110px;overflow-y:auto;font-size:13px;text-shadow:1px 1px 2px #000;transition:opacity .5s;opacity:0"></div><div id="chat_bar" hidden style="display:none;gap:4px;pointer-events:auto"><input id="chat_in" maxlength="80" placeholder="Сообщение..." style="flex:1;padding:6px 8px;border-radius:6px;border:1px solid #fff6;background:#000b;color:#fff;font-size:13px;user-select:text;-webkit-user-select:text"><button id="chat_send" style="padding:6px 10px;border-radius:6px;border:0;background:#2a6;color:#fff;font-weight:700">➤</button></div>';
+  document.body.appendChild(chatBox);
+
+  const mpp=document.createElement('div');
+  mpp.id='mpp';mpp.hidden=true;
+  mpp.style.cssText='position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#222e;border:2px solid #fff5;border-radius:12px;padding:14px;z-index:36;color:#fff;display:none;flex-direction:column;gap:8px;min-width:270px;text-align:center';
+  mpp.innerHTML='<b>🌐 Мультиплеер</b><input id="mp_nick" maxlength="16" placeholder="Ваш ник" style="padding:7px 9px;border-radius:8px;border:1px solid #fff5;background:#111;color:#fff;text-align:center;user-select:text;-webkit-user-select:text"><div id="mp_st" style="font-size:12px;opacity:.85">Запустите мир и создайте комнату или введите код друга</div><button id="mp_host" style="padding:8px;border-radius:8px;border:0;background:#2a6;color:#fff;font-size:14px">Создать комнату</button><div style="display:flex;gap:6px"><input id="mp_in" type="tel" maxlength="6" placeholder="Код друга" style="flex:1;padding:8px;border-radius:8px;border:1px solid #fff5;background:#111;color:#fff;user-select:text;-webkit-user-select:text"><button id="mp_join" style="padding:8px 12px;border-radius:8px;border:0;background:#27a;color:#fff">Войти</button></div><button id="mp_x" style="padding:6px;border-radius:8px;border:0;background:#555;color:#fff">Закрыть</button>';
+  document.body.appendChild(mpp);
+
+  let peer=null,conns=[],peers={},mpMode=0,mpSync=0,chatT=null,chatOpen=0;
+  let nick=localStorage.getItem('cc3d_nick')||('Игрок'+(10+Math.random()*89|0));
+  $('mp_nick').value=nick;
+  $('mp_nick').oninput=()=>{nick=$('mp_nick').value.trim()||'Игрок';try{localStorage.setItem('cc3d_nick',nick)}catch(e){}};
+
+  const mpSt=t=>$('mp_st').innerHTML=t;
+  const tglMp=v=>{mpp.hidden=v!==undefined?!v:!mpp.hidden;mpp.style.display=mpp.hidden?'none':'flex'};
+  bMp.onclick=()=>tglMp();
+  $('mp_x').onclick=()=>tglMp(0);
+
+  function addChat(who,txt,sys=0){
+    const log=$('chat_log'),row=document.createElement('div');
+    row.style.cssText='background:#0008;padding:3px 7px;border-radius:4px;word-break:break-word;color:'+(sys?'#ff5':'#fff');
+    row.textContent=sys?txt:`<${who}> ${txt}`;
+    log.appendChild(row);
+    while(log.children.length>8)log.removeChild(log.firstChild);
+    log.scrollTop=log.scrollHeight;
+    log.style.opacity=1;
+    clearTimeout(chatT);
+    if(!chatOpen)chatT=setTimeout(()=>{if(!chatOpen)log.style.opacity=0},7000);
+  }
+
+  function tglChat(v){
+    chatOpen=v!==undefined?v:!chatOpen;
+    const bar=$('chat_bar'),log=$('chat_log');
+    bar.hidden=!chatOpen;
+    bar.style.display=chatOpen?'flex':'none';
+    if(chatOpen){clearTimeout(chatT);log.style.opacity=1;$('chat_in').focus()}
+    else{chatT=setTimeout(()=>{if(!chatOpen)log.style.opacity=0},4000)}
+  }
+  bChat.onclick=()=>tglChat();
+
+  function sendChat(){
+    const inp=$('chat_in'),txt=inp.value.trim();
+    if(!txt){tglChat(0);return}
+    inp.value='';
+    addChat(nick,txt,0);
+    if(conns.length)mpSend({t:'c',w:nick,m:txt});
+    tglChat(0);
+  }
+  $('chat_send').onclick=sendChat;
+  $('chat_in').addEventListener('keydown',e=>{if(e.key=='Enter')sendChat()});
+
+  function loadPeer(cb){
+    if(window.Peer){cb();return}
+    mpSt('Загрузка сетевого модуля...');
+    const s=document.createElement('script');
+    s.src='https://unpkg.com';
+    s.onload=cb;
+    s.onerror=()=>mpSt('Ошибка: проверьте интернет для загрузки сети');
+    document.head.appendChild(s);
+  }
+
+  function mkPeerModel(){
+    const g=new THREE.Group();
+    const bx=(w,h,d,c,x,y,z)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshBasicMaterial({color:c}));o.position.set(x,y,z);g.add(o);return o};
+    const lm=(w,h,d,c,x,y)=>{const ge=new THREE.BoxGeometry(w,h,d);ge.translate(0,-h/2,0);const o=new THREE.Mesh(ge,new THREE.MeshBasicMaterial({color:c}));o.position.set(x,y,0);g.add(o);return o};
+    const mb=bx(.5,.7,.25,'#3a6fd8',0,1.05,0),mh=bx(.54,.2,.54,'#5a3a1a',0,1.9,0);
+    bx(.5,.5,.5,'#f0c090',0,1.65,0);
+    [-1,1].forEach(s=>{bx(.12,.1,.02,'#fff',s*.12,1.7,-.26);bx(.06,.08,.02,'#222',s*.12,1.7,-.27)});
+    bx(.16,.04,.02,'#a05040',0,1.5,-.26);
+    const aL=lm(.2,.7,.2,'#f0c090',-.35,1.4),aR=lm(.2,.7,.2,'#f0c090',.35,1.4);
+    const lL=lm(.22,.7,.22,'#2a3a8a',-.12,.7),lR=lm(.22,.7,.22,'#2a3a8a',.12,.7);
+    const mf1=bx(.24,.14,.3,'#2a3a8a',-.12,.07,-.03),mf2=bx(.24,.14,.3,'#2a3a8a',.12,.07,-.03);
+    scene.add(g);
+    return{g,mb,mh,lL,lR,mf1,mf2,aL,aR,tx:0,ty:40,tz:0,ry:0,wp:0,dim:0,nk:'Игрок'};
+  }
+
+  function mpSend(obj){
+    for(const c of conns)if(c.open)try{c.send(obj)}catch(e){}
+  }
+
+  const _origSetB=setB;
+  setB=function(x,y,z,v,o=0){
+    _origSetB(x,y,z,v,o);
+    if(!mpSync&&conns.length)mpSend({t:'b',x,y,z,v,o,n:nether});
+  };
+
+  function mpHandle(c,d){
+    if(!d||!d.t)return;
+    if(d.t=='w'){
+      mpMode=2;seed=d.s;OR.fill(0);ORO.fill(0);FL.fill(0);FLO.fill(0);GENCH.length=0;
+      gen();edits={};eo={};nether=0;hasN=0;ON.clear();fa.clear();CH={};FUR={};
+      for(let k=0;k<d.e.length;k+=2){T[d.e[k]]=d.e[k+1]&255;OR[d.e[k]]=d.e[k+1]>>8;edits[d.e[k]]=d.e[k+1]}
+      rebuildPW();for(const k in cm){cm[k].forEach(m=>{scene.remove(m);m.geometry.dispose()});delete cm[k]}
+      dq.clear();for(let k=0;k<CN*CN;k++)dq.add(k);proc(9);
+      p.x=d.x;p.y=d.y;p.z=d.z;p.vy=0;run=1;$('menu').hidden=true;tglMp(0);
+      addChat('',nick+' присоединился к игре',1);
+      mpSend({t:'sys',m:nick+' присоединился к игре'});
+    }else if(d.t=='b'){
+      if(d.n==nether){mpSync=1;_origSetB(d.x,d.y,d.z,d.v,d.o);mpSync=0}
+      else{const target=nether?edits:eo;target[ix(d.x,d.y,d.z)]=d.v|(d.o<<8)}
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }else if(d.t=='p'){
+      const pid=d.id||c.peer;
+      let pm=peers[pid];if(!pm)pm=peers[pid]=mkPeerModel();
+      pm.tx=d.x;pm.ty=d.y;pm.tz=d.z;pm.ry=d.ry;pm.dim=d.n;if(d.nk)pm.nk=d.nk;
+      const ac=d.a||[];
+      pm.mh.material.color.set(ac[0]?acol(ac[0]):'#5a3a1a');
+      pm.mb.material.color.set(ac[1]?acol(ac[1]):'#3a6fd8');
+      pm.lL.material.color.set(ac[2]?acol(ac[2]):'#2a3a8a');
+      pm.lR.material.color.set(ac[2]?acol(ac[2]):'#2a3a8a');
+      pm.mf1.material.color.set(ac[3]?acol(ac[3]):'#2a3a8a');
+      pm.mf2.material.color.set(ac[3]?acol(ac[3]):'#2a3a8a');
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(Object.assign({},d,{id:c.peer}));
+    }else if(d.t=='hit'){
+      p.hp-=d.dmg*(1-def()*.02);p.vy=5;snd('hurt');
+    }else if(d.t=='c'){
+      addChat(d.w,d.m,0);
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }else if(d.t=='sys'){
+      addChat('',d.m,1);
+      if(mpMode==1)for(const o of conns)if(o!=c&&o.open)o.send(d);
+    }
+  }
+
+  function bindConn(c){
+    conns.push(c);
+    c.on('data',d=>mpHandle(c,d));
+    c.on('close',()=>{
+      conns=conns.filter(x=>x!=c);
+      const pm=peers[c.peer];
+      addChat('',(pm?pm.nk:'Игрок')+' вышел из игры',1);
+      if(pm){scene.remove(pm.g);delete peers[c.peer]}
+    });
+  }
+
+  $('mp_host').onclick=()=>loadPeer(()=>{
+    if(!run){toast('Сначала войдите в любой мир!');return}
+    if(peer)peer.destroy();
+    const code=String(1000+(Math.random()*9000|0));
+    mpSt('Создание комнаты...');
+    peer=new Peer('kubocraft3d-'+code);
+    peer.on('open',()=>{
+      mpMode=1;
+      mpSt('Ваш код: <b style="font-size:20px;color:#4f8">'+code+'</b><br>Отправьте его другу для входа');
+      addChat('','Комната '+code+' создана',1);
+    });
+    peer.on('connection',c=>{
+      bindConn(c);
+      c.on('open',()=>{
+        const f=o=>Object.entries(o).flat().map(Number);
+        c.send({t:'w',s:seed,e:f(nether?eo:edits),x:p.x,y:p.y,z:p.z});
+      });
+    });
+    peer.on('error',e=>mpSt('Ошибка сети: '+e.type));
+  });
+
+  $('mp_join').onclick=()=>loadPeer(()=>{
+    const code=$('mp_in').value.trim();
+    if(!code){toast('Введите 4-значный код');return}
+    if(peer)peer.destroy();
+    mpSt('Подключение к '+code+'...');
+    peer=new Peer();
+    peer.on('open',()=>{
+      const c=peer.connect('kubocraft3d-'+code);
+      bindConn(c);
+      c.on('open',()=>mpSt('Загрузка мира хоста...'));
+    });
+    peer.on('error',()=>mpSt('Комната не найдена или ошибка сети'));
+  });
+
+  const _origHitMob=hitMob;
+  hitMob=function(){
+    const d=new THREE.Vector3();cam.getWorldDirection(d);
+    for(const id in peers){
+      const pm=peers[id];if(pm.dim!=nether)continue;
+      const vx=pm.g.position.x-cam.position.x,vy=pm.g.position.y+1-cam.position.y,vz=pm.g.position.z-cam.position.z,t=vx*d.x+vy*d.y+vz*d.z;
+      if(t>0&&t<4&&Math.hypot(vx-d.x*t,vy-d.y*t,vz-d.z*t)<.7){
+        mpSend({t:'hit',dmg:wdmg()});wearW();snd('hurt');return 1;
+      }
+    }
+    return _origHitMob();
+  };
+
+  setInterval(()=>{
+    if(!run||!conns.length)return;
+    mpSend({t:'p',x:p.x,y:p.y,z:p.z,ry:yaw,n:nether,nk:nick,a:arm.map(s=>s?s.id:0)});
+    
 </script></body></html>
